@@ -1,0 +1,45 @@
+# Audited on the new 6637-frame clear/physical-disturbance recording.
+# Improves height-span coverage; val has no road-relative Z < -5 m GT.
+# Counts: train/val/test=2590/1876/1567; excludes 604 boundary/scene frames.
+version: 1
+settings:
+  guard_keyframes: 2
+spatial_maps:
+  Town01_Opt:
+    default_split: train
+    buffer_m: 110.0
+    regions: []
+  Town02_Opt:
+    default_split: train
+    buffer_m: 110.0
+    regions: []
+  Town03_Opt:
+    default_split: val
+    buffer_m: 110.0
+    regions: []
+  Town05_Opt:
+    default_split: val
+    buffer_m: 110.0
+    regions:
+    - split: train
+      bounds_xy:
+      - -10000.0
+      - -10000.0
+      - -80.0
+      - 10000.0
+  Town06_Opt:
+    default_split: train
+    buffer_m: 110.0
+    regions: []
+  Town07_Opt:
+    default_split: val
+    buffer_m: 110.0
+    regions: []
+  Town10HD_Opt:
+    default_split: val
+    buffer_m: 110.0
+    regions: []
+  Town04_Opt:
+    default_split: test
+    buffer_m: 110.0
+    regions: []

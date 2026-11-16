@@ -63,19 +63,28 @@ python tools/analyze_uav_dataset.py "$CFG/town/d7-s9-e20.yaml" --raw-root "$RAW"
 
 核查框与点云投影、训练增强后 GT 越界、S9 点云支撑和体素容量。固定偏移模式不会自动建议扩大 Z 范围；不要盲目覆盖审计配置。
 
-## 5. 第二份空间划分（必须基于新数据）
+## 5. 第二份空间划分（本地审阅已经完成，2026-11-16）
 
-把 `geometry_audit.json`、`scene_profiles.csv`、`town_split_audit.json` 和完整审计的 `analysis.json` 带回本项目审阅。
-据此填写 `configs/uavdataset/splits/spatial_v3_rerecord.yaml`；已有 `.example.yaml` 仅为模板，空区域会被拒绝。
-要求按空间和完整 scene 隔离，并检查三个集合的高差、类别、距离及扰动覆盖，不能保证现有路线可均衡分成三份。
+这一步由 Codex 读取工作机复制的统计与 PKL，分析后编写划分 YAML；原脚本不自动寻找均衡空间区域，不需要你自己计算坐标。
+已根据 `result/data/uavdataset_v3` 的新 PKL 生成候选 `configs/uavdataset/splits/spatial_v3_rerecord.yaml`。
+**先把这个 YAML 同步到工作机同一路径。无需重录、重算 C 或重新转换点云。** 保留工作机第 2 步已经写好的公共几何配置。
 
-确认空间区域后执行：
+这份候选保留 train/val/test = **2590/1876/1567** 帧，排除 604 帧；GT 高度跨度 ≥5 m 候选帧为 **51/15/40**。它改善覆盖，但验证集没有道路参考 Z < −5 m 目标，不能称为强高差均衡。详见 [本次审阅](UAV_V3_STEP5_REVIEW.md)。
+
+在工作机预览：
 
 ```bash
 python tools/rebalance_uav_splits.py --dataset-root "$DATA" --plan configs/uavdataset/splits/spatial_v3_rerecord.yaml --output-dir "$DATA" --output-pattern 'uavdataset_infos_{split}_spatial_s{sweeps}.pkl' --sweeps 9 --audit-name spatial_split_audit --dry-run
 ```
 
-检查预览，正式生成时去掉 `--dry-run`；按第 4 步将审计配置和 source-pattern 中的 `town` 换成 `spatial`，run-name 换成 `v3_spatial_final`。
+数量与上面一致、`short_sweep_dropped_total=0`、`cross_split_sweeps_removed=0` 后正式生成并审计：
+
+```bash
+python tools/rebalance_uav_splits.py --dataset-root "$DATA" --plan configs/uavdataset/splits/spatial_v3_rerecord.yaml --output-dir "$DATA" --output-pattern 'uavdataset_infos_{split}_spatial_s{sweeps}.pkl' --sweeps 9 --audit-name spatial_split_audit
+python tools/analyze_uav_dataset.py "$CFG/spatial/d7-s9-e20.yaml" --raw-root "$RAW" --converted-root "$DATA" --source-pattern 'uavdataset_infos_{split}_spatial_s9.pkl' --sweeps 9 --train-augment-repeats 2 --run-name v3_spatial_final
+```
+
+完成后复制工作机 `runs/v3_town_final/analysis.json`、`recommended_changes.yaml` 和 `runs/v3_spatial_final/analysis.json`、`recommended_changes.yaml` 回本项目 `result/runs/`，分别保留两个 run 文件夹，供检查训练增强和点云支撑。当前 result 中的 `uav_v3_sensor_*` 是旧版本报告，不能替代这四个文件。
 
 ## 6. 准备权重并训练
 
