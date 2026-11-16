@@ -1,0 +1,15 @@
+# Fill regions only after auditing the NEW clear/disturbance recording.
+# This template deliberately refuses to run with all regions empty.
+version: 1
+requires_spatial_regions: true
+settings:
+  guard_keyframes: 2
+spatial_maps:
+  Town01_Opt: {default_split: train, buffer_m: 110.0, regions: []}
+  Town02_Opt: {default_split: train, buffer_m: 110.0, regions: []}
+  Town03_Opt: {default_split: train, buffer_m: 110.0, regions: []}
+  Town04_Opt: {default_split: test, buffer_m: 110.0, regions: []}
+  Town05_Opt: {default_split: train, buffer_m: 110.0, regions: []}
+  Town06_Opt: {default_split: train, buffer_m: 110.0, regions: []}
+  Town07_Opt: {default_split: val, buffer_m: 110.0, regions: []}
+  Town10HD_Opt: {default_split: val, buffer_m: 110.0, regions: []}

@@ -1,0 +1,19 @@
+load_from: ${"runs/uav-v3-" + split_protocol + "-d7-s9-e20/selected.pth"}
+max_epochs: 6
+model:
+  encoders:
+    lidar:
+      backbone:
+        vertical_pool_size: null
+  fuser:
+    type: ConvFuser
+    in_channels: [80, 896]
+    out_channels: 256
+optimizer:
+  lr: 1.0e-5
+lr_config:
+  warmup_iters: 200
+  min_lr_ratio: 0.1
+evaluation:
+  save_best: uav/3D_mAP@0.50
+  rule: greater

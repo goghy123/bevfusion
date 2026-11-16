@@ -13,6 +13,7 @@ class TransFusionBBoxCoder(BaseBBoxCoder):
                  post_center_range=None,
                  score_threshold=None,
                  code_size=8,
+                 range_filter_origin="bottom_center",
                  ):
         self.pc_range = pc_range
         self.out_size_factor = out_size_factor
@@ -20,6 +21,9 @@ class TransFusionBBoxCoder(BaseBBoxCoder):
         self.post_center_range = post_center_range
         self.score_threshold = score_threshold
         self.code_size = code_size
+        if range_filter_origin not in ("bottom_center", "gravity_center"):
+            raise ValueError("Unknown range_filter_origin")
+        self.range_filter_origin = range_filter_origin
 
     def encode(self, dst_boxes):
         targets = torch.zeros([dst_boxes.shape[0], self.code_size]).to(dst_boxes.device)
@@ -95,10 +99,14 @@ class TransFusionBBoxCoder(BaseBBoxCoder):
         if self.post_center_range is not None:
             self.post_center_range = torch.tensor(
                 self.post_center_range, device=heatmap.device)
-            mask = (final_box_preds[..., :3] >=
-                    self.post_center_range[:3]).all(2)
-            mask &= (final_box_preds[..., :3] <=
-                     self.post_center_range[3:]).all(2)
+            centers = final_box_preds[..., :3].clone()
+            if self.range_filter_origin == "gravity_center":
+                centers[..., 2] += final_box_preds[..., 5] * 0.5
+                mask = (centers > self.post_center_range[:3]).all(2)
+                mask &= (centers < self.post_center_range[3:]).all(2)
+            else:
+                mask = (centers >= self.post_center_range[:3]).all(2)
+                mask &= (centers <= self.post_center_range[3:]).all(2)
 
             predictions_dicts = []
             for i in range(heatmap.shape[0]):

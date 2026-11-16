@@ -321,7 +321,13 @@ class UAVDataset(Custom3DDataset):
         test_mode=False,
         use_valid_flag=True,
         point_cloud_range=None,
+        reference_mode=None,
+        reference_offset_m=None,
     ):
+        self.reference_mode = reference_mode
+        self.reference_offset_m = reference_offset_m
+        if reference_mode == "fixed_offset" and (reference_offset_m is None or not math.isfinite(reference_offset_m)):
+            raise ValueError("Run plan_uav_geometry.py before using the fixed-offset V3 configs")
         self.load_interval = int(load_interval)
         self.use_valid_flag = bool(use_valid_flag)
         self.with_velocity = bool(with_velocity)
@@ -357,6 +363,11 @@ class UAVDataset(Custom3DDataset):
         if not isinstance(data, dict) or "infos" not in data:
             raise ValueError("UAV info file must contain {'infos', 'metadata'}")
         self.metadata = data.get("metadata", {})
+        if self.reference_mode is not None and self.metadata.get("reference_mode") != self.reference_mode:
+            raise ValueError("Annotation coordinate protocol does not match config; reconvert the data")
+        if self.reference_offset_m is not None and not math.isclose(
+                float(self.metadata.get("reference_offset_m", float("nan"))), self.reference_offset_m, abs_tol=1e-6):
+            raise ValueError("Annotation reference offset does not match config; reconvert the data")
         infos = list(data["infos"])[:: self.load_interval]
         return infos
 
@@ -375,7 +386,7 @@ class UAVDataset(Custom3DDataset):
         # Use the same physical ROI for dataset loading and native evaluation.
         # ROI membership is defined by GT CENTER XYZ. A box may extend partly
         # outside the range and still remain a valid target when its center is
-        # inside. Strict bounds match BaseInstance3DBoxes.in_range_3d().
+        # inside. Strict geometric-center bounds match UAVObjectRangeFilter3D.
         if self.point_cloud_range is not None and len(boxes):
             low = self.point_cloud_range[:3]
             high = self.point_cloud_range[3:]

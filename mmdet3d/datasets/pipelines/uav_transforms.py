@@ -221,7 +221,7 @@ class UAVObjectRangeFilter3D:
     training GT ROI is defined here by center X/Y/Z using the same physical
     range as PointsRangeFilter.
 
-    A GT box is kept when its CENTER satisfies strict bounds:
+    A GT box is kept when its GEOMETRIC CENTER satisfies strict bounds:
         xmin < x < xmax
         ymin < y < ymax
         zmin < z < zmax
@@ -238,7 +238,10 @@ class UAVObjectRangeFilter3D:
         gt_bboxes_3d = data["gt_bboxes_3d"]
         gt_labels_3d = data["gt_labels_3d"]
 
-        mask = gt_bboxes_3d.in_range_3d(self.pcd_range)
+        centers = gt_bboxes_3d.gravity_center
+        low = centers.new_tensor(self.pcd_range[:3])
+        high = centers.new_tensor(self.pcd_range[3:])
+        mask = ((centers > low) & (centers < high)).all(dim=1)
         data["gt_bboxes_3d"] = gt_bboxes_3d[mask]
         data["gt_labels_3d"] = gt_labels_3d[
             mask.detach().cpu().numpy().astype(np.bool_)

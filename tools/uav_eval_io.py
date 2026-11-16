@@ -339,10 +339,8 @@ def export_json(results, dataset, output_dir):
         dump_json(
             dict(
                 format_version=1,
-                coordinate_system=(
-                    "BEVFusion UAV reference: right-handed, "
-                    "x forward, y left, z up, ground-referenced"
-                ),
+                coordinate_system=dataset.metadata.get("coordinate_system", "BEVFusion UAV reference"),
+                reference_offset_m=dataset.metadata.get("reference_offset_m"),
                 box_origin="bottom_center",
                 token=token,
                 scene_name=scene,

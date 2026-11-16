@@ -62,6 +62,7 @@ def build_gt(dataset, class_index, args, native=False):
         )
 
         centers = raw[valid & (names == class_name)].copy()
+        road_z = np.asarray(info.get("gt_road_z", raw[:, 2]), dtype=float)[valid & (names == class_name)]
         boxes = centers.copy()
         boxes[:, 2] -= boxes[:, 5] * 0.5
         gt[index] = boxes
@@ -111,13 +112,14 @@ def build_gt(dataset, class_index, args, native=False):
                     x=x,
                     y=y,
                     z=z,
+                    road_relative_z=float(road_z[local_index]),
                     distance=distance,
                     frame_z_min=z_min,
                     frame_z_max=z_max,
                     frame_z_span=z_max - z_min,
                     z_band=(
-                        "lower" if z < args.lower_z
-                        else "upper" if z > args.upper_z
+                        "lower" if road_z[local_index] < args.lower_z
+                        else "upper" if road_z[local_index] > args.upper_z
                         else "normal"
                     ),
                     distance_band=band,
@@ -454,6 +456,7 @@ def evaluate(dataset, results, args):
         num_samples=len(dataset),
         classes=list(dataset.CLASSES),
         definitions=dict(
+            by_z="GT center relative to route road, from audit metadata; never used as model input",
             strata_gt=(
                 "Legacy valid_flag filtering; no XYZ ROI filtering"
             ),

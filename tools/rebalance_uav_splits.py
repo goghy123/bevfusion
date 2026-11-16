@@ -74,6 +74,7 @@ def parse_args() -> argparse.Namespace:
         help="Validate/repartition and write only split_audit_preview.json.",
     )
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--audit-name", default="split_audit", help="Report filename stem, e.g. town_split_audit")
     return p.parse_args()
 
 
@@ -119,6 +120,14 @@ class SplitPlan:
 
         self.settings = dict(raw.get("settings", {}))
         self.spatial_maps = dict(raw.get("spatial_maps", {}))
+        if raw.get("group_by") == "map":
+            for split, towns in raw["splits"].items():
+                for town in towns:
+                    if town in self.spatial_maps:
+                        raise ValueError("A map may appear in only one split")
+                    self.spatial_maps[town] = dict(default_split=normalize_split(split), buffer_m=110.0, regions=[])
+        if raw.get("requires_spatial_regions") and not any(spec.get("regions") for spec in self.spatial_maps.values()):
+            raise ValueError("Spatial template has no regions; audit the new scene_profiles.csv and fill regions first")
         self.frame_splits = {}
         self.excluded = set()
         scenes = raw.get("scenes")
@@ -527,6 +536,9 @@ def valid_gt(
     if len(num_pts) != len(boxes):
         num_pts = np.full(len(boxes), np.nan)
 
+    boxes = boxes.copy()
+    if "gt_road_z" in info:
+        boxes[:, 2] = np.asarray(info["gt_road_z"], dtype=float)
     return boxes[valid], names[valid], num_pts[valid]
 
 
@@ -543,6 +555,7 @@ def summarize(
     upper_z = 0
     distance_bins = Counter()
     point_bins = Counter()
+    span_ge5_frames = 0
     per_scene = defaultdict(
         lambda: {"frames": 0, "empty_frames": 0, "gt": 0, "low_z": 0}
     )
@@ -559,6 +572,7 @@ def summarize(
             continue
 
         gt_total += len(boxes)
+        span_ge5_frames += int(np.ptp(boxes[:, 2]) >= 5)
         per_scene[scene]["gt"] += len(boxes)
 
         for box, name, pts in zip(boxes, names, npts):
@@ -608,6 +622,8 @@ def summarize(
 
     return {
         "frames": frames,
+        "span_ge5_frames": span_ge5_frames,
+        "height_band_basis": "route-road-relative GT center Z (legacy ground Z if absent)",
         "empty_frames": empty_frames,
         "empty_frame_fraction": empty_frames / df,
         "gt": int(gt_total),
@@ -766,6 +782,8 @@ def print_summary(audit: Mapping[str, Any]) -> None:
 
 def main() -> None:
     args = parse_args()
+    if not args.audit_name or Path(args.audit_name).name != args.audit_name or args.audit_name in (".", ".."):
+        raise ValueError("--audit-name must be a filename stem")
 
     dataset_root = Path(args.dataset_root).expanduser().resolve()
     plan_path = Path(args.plan).expanduser().resolve()
@@ -825,7 +843,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if args.dry_run:
-        audit_path = output_dir / "split_audit_preview.json"
+        audit_path = output_dir / (args.audit_name + "_preview.json")
         if audit_path.exists() and not args.overwrite:
             raise FileExistsError(
                 f"{audit_path} exists; use --overwrite."
@@ -856,7 +874,7 @@ def main() -> None:
     )
     audit["output_paths"] = output_paths
 
-    audit_path = output_dir / "split_audit.json"
+    audit_path = output_dir / (args.audit_name + ".json")
     if audit_path.exists() and not args.overwrite:
         raise FileExistsError(
             f"{audit_path} exists; use --overwrite."

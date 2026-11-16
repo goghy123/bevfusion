@@ -504,6 +504,7 @@ def extract_config(cfg: Any, config_path: Path) -> dict:
 
     return {
         "config_file": str(config_path.resolve()),
+        "reference_mode": getattr(cfg, "reference_mode", None),
         "dataset_root": str(Path(str(cfg.dataset_root)).expanduser()),
         "point_cloud_range": pcr,
         "voxel_size": voxel_size,
@@ -1771,6 +1772,10 @@ def build_recommendations(
         args.range_expand_min_outside_fraction,
     )
     rationale["point_cloud_range"] = range_detail
+    if config.get("reference_mode") == "fixed_offset":
+        rationale["point_cloud_range"]["fixed_offset_policy"] = (
+            "Keep audited geometry and native D fixed; report outside GT rather than auto-expand Z")
+        recommended_pcr = pcr
 
     effective_pcr = pcr
     if not close_list(recommended_pcr, pcr):

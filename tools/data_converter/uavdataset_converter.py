@@ -6,8 +6,9 @@ referenced frame for every recording frame:
 
     x forward, y left, z up, origin below the LiDAR at route-ground height.
 
-Moving the reference origin from the UAV to the ground keeps vehicles around
-z=0 and lets the original BEVFusion vertical voxel range remain compact.
+The legacy default normalizes ground height. --reference-offset-m instead
+places the origin a constant distance below the current LiDAR, with no
+per-frame road-height normalization. Both modes use the recorded full pose.
 """
 
 import argparse
@@ -288,14 +289,20 @@ def reference_height_m(pose: dict) -> float:
     return lidar_z - route_ground_z
 
 
-def world_reference_transform(pose: dict, height_m: float) -> np.ndarray:
+def world_reference_transform(pose: dict, height_m: float, reference_offset_m=None) -> np.ndarray:
+    if reference_offset_m is not None and not math.isfinite(reference_offset_m):
+        raise ValueError("reference_offset_m must be finite")
     world_lhs_from_lidar_lhs = np.asarray(pose["T_world_lidar"], dtype=np.float64)
-    yaw = math.radians(float(pose.get("base_yaw_deg", pose["lidar"].get("rotation", {}).get("yaw", 0.0))))
+    yaw = math.radians(float(pose.get("base_yaw_deg", pose.get("lidar", {}).get("rotation", {}).get("yaw", 0.0))))
     if "base_yaw_deg" not in pose:
         yaw = math.atan2(world_lhs_from_lidar_lhs[1, 0], world_lhs_from_lidar_lhs[0, 0])
     c, s = math.cos(yaw), math.sin(yaw)
+    origin_z = (float(pose["road_z_m"]) if reference_offset_m is None
+                else world_lhs_from_lidar_lhs[2, 3] - float(reference_offset_m))
+    if not np.isfinite(world_lhs_from_lidar_lhs).all() or not math.isfinite(origin_z):
+        raise ValueError("Non-finite LiDAR pose/reference offset")
     world_lhs_from_reference_lhs = homogeneous([[c, -s, 0], [s, c, 0], [0, 0, 1]],
-        [world_lhs_from_lidar_lhs[0, 3], world_lhs_from_lidar_lhs[1, 3], float(pose["road_z_m"])])
+        [world_lhs_from_lidar_lhs[0, 3], world_lhs_from_lidar_lhs[1, 3], origin_z])
     return S4 @ world_lhs_from_reference_lhs @ S4
 
 
@@ -452,6 +459,7 @@ def convert_annotations(
     gt_velocity = []
     num_lidar_pts = []
     gt_tilt_deg = []
+    gt_z_bounds = []
     class_counts = Counter()
     reference_from_world_rhs = np.linalg.inv(world_rhs_from_reference)
 
@@ -473,6 +481,11 @@ def convert_annotations(
             forward_reference = reference_from_raw[:3, :3] @ orientation_lhs[:, 0]
         up = (reference_from_raw[:3, :3] if reference_from_raw is not None else S3) @ orientation_lhs[:, 2]
         gt_tilt_deg.append(math.degrees(math.acos(float(np.clip(abs(up[2]), 0.0, 1.0)))))
+        orientation = S3 @ orientation_lhs
+        if reference_from_raw is not None:
+            orientation = reference_from_raw[:3, :3] @ orientation_lhs
+        half_z = float(np.abs(orientation[2]) @ (np.asarray(size_xyz, dtype=float) * 0.5))
+        gt_z_bounds.append([float(center_reference[2] - half_z), float(center_reference[2] + half_z)])
         heading = math.atan2(float(forward_reference[1]), float(forward_reference[0]))
         bevfusion_yaw = normalize_angle(-heading - math.pi / 2.0)
 
@@ -512,6 +525,7 @@ def convert_annotations(
         "gt_names": names_array,
         "gt_velocity": velocities_array,
         "gt_tilt_deg": np.asarray(gt_tilt_deg, dtype=np.float32),
+        "gt_z_bounds": np.asarray(gt_z_bounds, dtype=np.float32).reshape(-1, 2),
         "num_lidar_pts": lidar_counts,
         "num_radar_pts": np.zeros(len(boxes_array), dtype=np.int64),
         "valid_flag": lidar_counts > 0,
@@ -672,6 +686,18 @@ def write_pickle(data: dict, path: Path) -> None:
 
 
 def convert_dataset(args: argparse.Namespace) -> dict:
+    offset = args.reference_offset_m
+    if args.reference_config:
+        if offset is not None:
+            raise ValueError("Use either --reference-config or --reference-offset-m")
+        geometry = yaml.safe_load(Path(args.reference_config).read_text(encoding="utf-8"))
+        offset = geometry.get("reference_offset_m")
+        if geometry.get("reference_mode") != "fixed_offset" or offset is None:
+            raise ValueError("Run plan_uav_geometry.py first to set the fixed reference offset")
+    if offset is not None and not math.isfinite(offset):
+        raise ValueError("reference_offset_m must be finite")
+    coordinate_system = ("right-handed fixed-offset reference: x forward, y left, z up"
+                         if offset is not None else "right-handed ground reference: x forward, y left, z up")
     raw_root = Path(args.root_path).expanduser().resolve()
     output_root = Path(args.out_dir).expanduser().resolve()
     scenes = discover_scenes(raw_root)
@@ -711,7 +737,9 @@ def convert_dataset(args: argparse.Namespace) -> dict:
         "split_file": split_config["path"],
         "split_assignments": split_config["splits"],
         "classes": list(SUPPORTED_CLASSES),
-        "coordinate_system": "right-handed ground reference: x forward, y left, z up",
+        "coordinate_system": coordinate_system,
+        "reference_mode": "fixed_offset" if offset is not None else "ground",
+        "reference_offset_m": offset,
         "intensity_scale": float(args.intensity_scale),
         "scenes": {},
         "splits": {},
@@ -730,7 +758,7 @@ def convert_dataset(args: argparse.Namespace) -> dict:
             index: reference_height_m(poses[index]) for index in indices
         }
         world_references = {
-            index: world_reference_transform(poses[index], heights[index])
+            index: world_reference_transform(poses[index], heights[index], offset)
             for index in indices
         }
         references_from_raw = {index: reference_from_raw_lidar(poses[index], world_references[index]) for index in indices}
@@ -893,6 +921,8 @@ def convert_dataset(args: argparse.Namespace) -> dict:
                 ),
             }
             info.update(annotations)
+            info["reference_height_above_road_m"] = float(world_reference[2, 3] - pose["road_z_m"])
+            info["gt_road_z"] = annotations["gt_boxes"][:, 2] + info["reference_height_above_road_m"]
             for key in ("motion_state", "speed_stage", "attitude_disturbance", "base_yaw_deg", "uav_acceleration_mps2"):
                 if key in pose:
                     info[key] = pose[key]
@@ -957,7 +987,9 @@ def convert_dataset(args: argparse.Namespace) -> dict:
     metadata = {
         "version": "uavdataset-v1.0",
         "classes": list(SUPPORTED_CLASSES),
-        "coordinate_system": "right-handed ground reference: x forward, y left, z up",
+        "coordinate_system": coordinate_system,
+        "reference_mode": "fixed_offset" if offset is not None else "ground",
+        "reference_offset_m": offset,
         "box_storage_origin": "gravity_center",
         "point_format": "float32 x,y,z,intensity,time_lag",
         "keyframe_stride": int(args.keyframe_stride),
@@ -1022,6 +1054,9 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="YAML file assigning every scene directory to train/val/test",
     )
     parser.add_argument("--keyframe-stride", type=int, default=5)
+    parser.add_argument("--reference-offset-m", type=float, default=None,
+                        help="Fixed metres below current LiDAR; omit for legacy ground normalization")
+    parser.add_argument("--reference-config", help="Audited v3/default.yaml containing reference_offset_m")
     parser.add_argument("--max-sweeps", type=int, default=9)
     parser.add_argument(
         "--intensity-scale",

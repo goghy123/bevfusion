@@ -94,6 +94,21 @@ class UAVV3Test(unittest.TestCase):
                 for sweep in info["sweeps"]:
                     _, frame = parse_scene_frame(sweep["sample_data_token"])
                     self.assertEqual(frame//200, info["frame_index"]//200)
+            from tools.plan_uav_geometry import audit_raw
+            geometry = audit_raw(root / "raw", .5)
+            self.assertEqual(geometry["frames"], 220)
+            self.assertEqual(geometry["planning_gt"], 220)
+            args.out_dir = str(root / "fixed")
+            args.reference_offset_m = 35.0
+            convert_dataset(args)
+            with (root/"fixed"/"uavdataset_infos_train.pkl").open("rb") as stream:
+                fixed = pickle.load(stream)
+            self.assertEqual(fixed["metadata"]["reference_mode"], "fixed_offset")
+            self.assertEqual(fixed["metadata"]["reference_offset_m"], 35.)
+            for old, new in zip(infos, fixed["infos"]):
+                np.testing.assert_allclose(new["gt_road_z"], old["gt_boxes"][:, 2], atol=1e-5)
+                expected_z = old["gt_boxes"][:, 2] + 35 - old["altitude_above_road_m"]
+                np.testing.assert_allclose(new["gt_boxes"][:, 2], expected_z, atol=1e-5)
 
     def test_spatial_split_shared_across_weather_and_route_versions(self):
         plan = SplitPlan(dict(spatial_maps={"Town05_Opt": dict(default_split="train", buffer_m=10,

@@ -44,6 +44,7 @@ class SparseEncoder(nn.Module):
         encoder_paddings=((1,), (1, 1, 1), (1, 1, 1), ((0, 1, 1), 1, 1)),
         block_type="conv_module",
         vertical_pool_size=None,
+        expected_native_depth=None,
     ):
         super().__init__()
         assert block_type in ["conv_module", "basicblock"]
@@ -53,6 +54,7 @@ class SparseEncoder(nn.Module):
         self.base_channels = base_channels
         self.output_channels = output_channels
         self.vertical_pool_size = vertical_pool_size
+        self.expected_native_depth = expected_native_depth
 
         if self.vertical_pool_size is not None:
             if not isinstance(self.vertical_pool_size, int):
@@ -141,6 +143,9 @@ class SparseEncoder(nn.Module):
         spatial_features = spatial_features.permute(
             0, 1, 4, 2, 3
         ).contiguous()
+        if self.expected_native_depth is not None and spatial_features.shape[2] != self.expected_native_depth:
+            raise ValueError("SparseEncoder native D={} differs from expected D={}; recheck voxel/range/grid settings".format(
+                spatial_features.shape[2], self.expected_native_depth))
 
         if self.vertical_pool_size is not None:
             current_d = spatial_features.shape[2]
