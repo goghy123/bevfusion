@@ -129,7 +129,7 @@ class FixedReferenceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             SplitPlan(yaml.safe_load((ROOT / "configs/uavdataset/splits/spatial_v3_rerecord.example.yaml").read_text()))
 
-    def test_eight_recursive_configs_share_audited_geometry(self):
+    def test_recursive_configs_share_audited_geometry(self):
         # Verify the project's parent/default.yaml convention without importing mmcv.
         class ConfigDict(dict):
             def __getattr__(self, key):
@@ -143,8 +143,9 @@ class FixedReferenceTest(unittest.TestCase):
             for key, value in src.items():
                 if isinstance(value, dict) and isinstance(dest.get(key), dict): merge(dest[key], value)
                 else: dest[key] = copy.deepcopy(value)
-        for path in V3.glob("*/*.yaml"):
-            if path.name == "default.yaml": continue
+        experiment_paths = sorted(path for path in V3.glob("*/*.yaml") if path.name != "default.yaml")
+        self.assertEqual(len(experiment_paths), 9)
+        for path in experiment_paths:
             config = {}
             for parent in reversed(path.parent.parents):
                 default = parent / "default.yaml"
@@ -158,12 +159,19 @@ class FixedReferenceTest(unittest.TestCase):
             self.assertEqual(config["reference_mode"], "fixed_offset")
             self.assertEqual(config["evaluation"]["save_best"], "uav/3D_mAP@0.50")
             channels = config["model"]["fuser"]["in_channels"][1]
-            pool = config["model"]["encoders"]["lidar"]["backbone"]["vertical_pool_size"]
-            self.assertEqual(channels, 896 if pool is None else 256)
-            self.assertEqual(config["model"]["encoders"]["lidar"]["backbone"]["sparse_shape"], [1024, 1024, 131])
+            backbone = config["model"]["encoders"]["lidar"]["backbone"]
+            pool = backbone["vertical_pool_size"]
+            vertical_convs = backbone.get("vertical_conv_downsample", False)
+            self.assertEqual(vertical_convs, path == V3 / "town/d2-conv-keepfuser-s9-e20.yaml")
+            if vertical_convs:
+                self.assertIsNone(pool)
+                self.assertEqual(backbone["expected_native_depth"], 7)
+                self.assertEqual(config["load_from"], "pretrained/bevfusion-uav-v3-keepfuser.pth")
+                self.assertIsNone(config["resume_from"])
+            self.assertEqual(channels, 256 if pool is not None or vertical_convs else 896)
+            self.assertEqual(backbone["sparse_shape"], [1024, 1024, 131])
             self.assertEqual(config["model"]["encoders"]["camera"]["vtransform"]["zbound"], [-13, 13, 26])
             self.assertIn("_" + config["split_protocol"] + "_s9.pkl", config["data"]["train"]["ann_file"])
-        self.assertEqual(len(list(V3.glob("*/d*.yaml"))), 10)  # Eight entries plus two defaults.
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "default.yaml"
             path.write_text((V3 / "default.yaml").read_text())

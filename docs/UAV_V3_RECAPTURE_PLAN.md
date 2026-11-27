@@ -111,3 +111,41 @@ python tools/evaluate.py "runs/uav-v3-$P-d7-s9-e20/configs.yaml" <checkpoint路�
 ```
 
 改动摘要见 [UAV_V3_CHANGES.md](UAV_V3_CHANGES.md)。
+
+## 7. Town 可学习高度压缩实验（2026-11-27）
+
+Windows 侧已核对实验配置和训练入口，`python -m unittest discover -s tests` 通过 17 项。验收脚本通过 `isort`、`flake8` 和 9 个模拟流程检查。基线 `runs/uav-v3-town-d2-keepfuser-s9-e20/configs.yaml` 与本轮 `conversion_report.json` 均记录 `reference_offset_m=34.24844264984131`。启动时用该值覆盖仓库公共配置中的 `null`，使实验沿用基线几何。当前会话在 Windows，本机无 WSL 发行版，基线工作机的 SSH 连接超时。Linux 训练、真实 CUDA 张量、权重加载和反向梯度结果均待工作机执行。
+
+同步代码后，在 Linux BEVFusion 根目录的 `bevf` 环境执行：
+
+```bash
+(
+  set -e -o pipefail
+  conda activate bevf
+  CFG='configs/uavdataset/det/transfusion/secfpn/camera+lidar/swint_v0p1/v3/town/d2-conv-keepfuser-s9-e20.yaml'
+  CKPT=pretrained/bevfusion-uav-v3-keepfuser.pth
+  RUN=runs/uav-v3-town-d2-conv-keepfuser-s9-e20
+  for file in "$CFG" "$CKPT" data/uavdataset_v3/uavdataset_infos_{train,val}_town_s9.pkl; do
+    test -r "$file" || { printf 'Missing or unreadable: %s\n' "$file" >&2; exit 1; }
+  done
+  mkdir -p "$(dirname "$RUN")"
+  mkdir "$RUN"
+  (
+    set -x
+    sha256sum "$CKPT"
+    torchpack dist-run -np 1 python tools/train_uav_v3_town_audit.py "$CFG" \
+      --run-dir "$RUN" --reference_offset_m 34.24844264984131
+  ) 2>&1 | tee "$RUN/audit.log"
+)
+```
+
+训练入口按原配置加载数据、模型、优化器和检查点。`audit.log` 记录实际命令及权重文件的 SHA-256，`Town audit` 行记录以下检查：
+
+| 检查 | 通过条件 |
+|---|---|
+| CUDA 稀疏输出 | `conv_out`、第一层、第二层依次输出 `[128, 128, 7]`、`[128, 128, 4]`、`[128, 128, 2]`，每层活跃特征均为 128 通道 |
+| 转稠密和融合输入 | 第二层结束后才转成 `[B, 128, 128, 128, 2]`，融合器实际收到 LiDAR `[B, 256, 128, 128]` |
+| 检查点 | 相机编码器、原 LiDAR 编码器和融合器逐张量与检查点比对，输出匹配数量及允许缺失的项。新卷积及归一化状态在加载前后逐项一致 |
+| 首批反向传播 | 两个新卷积的权重梯度各自全为有限值，且非零元素数量大于 0。日志记录梯度裁剪后的形状、非零数量和 L2 范数 |
+
+首批检查通过后输出 `Town audit PASS`，随后继续原定 20 轮训练。运行完成后保留 `audit.log`、展开的 `configs.yaml` 和训练日志，使用验证集选出的最优权重评估 Town 测试集。

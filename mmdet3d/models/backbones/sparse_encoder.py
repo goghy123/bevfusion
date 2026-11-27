@@ -3,9 +3,9 @@ from mmcv.runner import auto_fp16
 from torch import nn as nn
 from torch.nn import functional as F
 
+from mmdet.models import BACKBONES
 from mmdet3d.ops import SparseBasicBlock, make_sparse_convmodule
 from mmdet3d.ops import spconv as spconv
-from mmdet.models import BACKBONES
 
 
 @BACKBONES.register_module()
@@ -30,6 +30,8 @@ class SparseEncoder(nn.Module):
             Defaults to ((16, ), (32, 32, 32), (64, 64, 64), (64, 64, 64)).
         block_type (str, optional): Type of the block to use.
             Defaults to 'conv_module'.
+        vertical_conv_downsample (bool, optional): Learnable height reduction
+            from 7 to 2 after conv_out. Defaults to False.
     """
 
     def __init__(
@@ -45,6 +47,7 @@ class SparseEncoder(nn.Module):
         block_type="conv_module",
         vertical_pool_size=None,
         expected_native_depth=None,
+        vertical_conv_downsample=False,
     ):
         super().__init__()
         assert block_type in ["conv_module", "basicblock"]
@@ -57,6 +60,8 @@ class SparseEncoder(nn.Module):
         self.expected_native_depth = expected_native_depth
 
         if self.vertical_pool_size is not None:
+            if vertical_conv_downsample:
+                raise ValueError("Vertical sparse convolutions and vertical pooling cannot both be enabled")
             if not isinstance(self.vertical_pool_size, int):
                 raise TypeError("vertical_pool_size must be int or None")
             if self.vertical_pool_size <= 0:
@@ -108,6 +113,22 @@ class SparseEncoder(nn.Module):
             conv_type="SparseConv3d",
         )
 
+        self.vertical_convs = None
+        if vertical_conv_downsample:
+            self.vertical_convs = spconv.SparseSequential(*[
+                make_sparse_convmodule(
+                    self.output_channels,
+                    self.output_channels,
+                    kernel_size=(1, 1, 3),
+                    stride=(1, 1, 2),
+                    padding=(0, 0, 1),
+                    norm_cfg=norm_cfg,
+                    indice_key=f"spconv_vertical{stage}",
+                    conv_type="SparseConv3d",
+                )
+                for stage in (1, 2)
+            ])
+
     @auto_fp16(apply_to=("voxel_features",))
     def forward(self, voxel_features, coors, batch_size, **kwargs):
         """Forward of SparseEncoder.
@@ -132,21 +153,25 @@ class SparseEncoder(nn.Module):
             x = encoder_layer(x)
             encode_features.append(x)
 
-        # for detection head
-        # [200, 176, 5] -> [200, 176, 2]
         out = self.conv_out(encode_features[-1])
+        native_depth = out.spatial_shape[-1]
+        if self.expected_native_depth is not None and native_depth != self.expected_native_depth:
+            raise ValueError(
+                f"SparseEncoder native D={native_depth} differs from expected D={self.expected_native_depth}; "
+                "recheck voxel/range/grid settings"
+            )
+        if self.vertical_convs is not None:
+            out = self.vertical_convs(out)
+            if out.spatial_shape[-1] != 2:
+                raise ValueError(f"SparseEncoder vertical convolutions produced D={out.spatial_shape[-1]}, expected D=2")
         spatial_features = out.dense()
 
-        N, C, H, W, D = spatial_features.shape
+        N, C, _, _, _ = spatial_features.shape
 
         # [N, C, H, W, D] -> [N, C, D, H, W]
         spatial_features = spatial_features.permute(
             0, 1, 4, 2, 3
         ).contiguous()
-        if self.expected_native_depth is not None and spatial_features.shape[2] != self.expected_native_depth:
-            raise ValueError("SparseEncoder native D={} differs from expected D={}; recheck voxel/range/grid settings".format(
-                spatial_features.shape[2], self.expected_native_depth))
-
         if self.vertical_pool_size is not None:
             current_d = spatial_features.shape[2]
 
@@ -255,4 +280,3 @@ class SparseEncoder(nn.Module):
             stage_layers = spconv.SparseSequential(*blocks_list)
             self.encoder_layers.add_module(stage_name, stage_layers)
         return out_channels
-

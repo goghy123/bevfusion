@@ -1,0 +1,14 @@
+load_from: pretrained/bevfusion-uav-v3-keepfuser.pth
+model:
+  encoders:
+    lidar:
+      backbone:
+        vertical_pool_size: null
+        vertical_conv_downsample: true
+  fuser:
+    type: ConvFuser
+    in_channels: [80, 256]
+    out_channels: 256
+evaluation:
+  save_best: uav/3D_mAP@0.50
+  rule: greater
